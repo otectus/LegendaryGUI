@@ -1,0 +1,242 @@
+buildscript {
+    repositories {
+        maven { url = 'https://repo.spongepowered.org/repository/maven-public/' }
+        mavenCentral()
+    }
+    dependencies {
+        classpath group: 'org.spongepowered', name: 'mixingradle', version: '0.7-SNAPSHOT', changing: true
+    }
+}
+
+plugins {
+    id 'eclipse'
+    id 'idea'
+    id 'java-library'
+    id 'net.minecraftforge.gradle' version '[6.0,6.2)'
+}
+apply plugin: 'org.spongepowered.mixin'
+
+version = mod_version
+group = mod_group_id
+
+base {
+    archivesName = mod_id
+}
+
+java {
+    toolchain.languageVersion = JavaLanguageVersion.of(17)
+    withSourcesJar()
+}
+
+def runtimeModDirectory = providers.gradleProperty('legendarygui.runtimeModDirectory')
+def runtimeProfile = providers.gradleProperty('legendarygui.profile').getOrElse('standalone')
+def runDirName = providers.gradleProperty('legendarygui.runDir').getOrElse(runtimeProfile)
+
+minecraft {
+    mappings channel: mapping_channel, version: mapping_version
+    copyIdeResources = true
+
+    runs {
+        configureEach {
+            property 'forge.logging.markers', 'REGISTRIES'
+            property 'forge.logging.console.level', 'info'
+            property 'mixin.env.remapRefMap', 'true'
+            property 'mixin.env.refMapRemappingFile', layout.buildDirectory.file('createSrgToMcp/output.srg').get().asFile.absolutePath
+            mods {
+                "${mod_id}" {
+                    source sourceSets.main
+                }
+            }
+        }
+        client {
+            workingDirectory project.file("run/client-${runDirName}")
+            args '--username', 'LegendaryGuiQA', '--width', '1280', '--height', '720'
+        }
+        server {
+            workingDirectory project.file("run/server-${runDirName}")
+            args '--nogui'
+        }
+    }
+}
+
+mixin {
+    add sourceSets.main, "${mod_id}.refmap.json"
+    config "${mod_id}.mixins.json"
+}
+
+repositories {
+    maven {
+        name = 'Modrinth'
+        url = 'https://api.modrinth.com/maven'
+        content { includeGroup 'maven.modrinth' }
+    }
+    maven {
+        name = 'CurseMaven'
+        url = 'https://www.cursemaven.com'
+        content { includeGroup 'curse.maven' }
+    }
+    maven {
+        name = 'Sponge'
+        url = 'https://repo.spongepowered.org/repository/maven-public/'
+    }
+    mavenCentral()
+    if (runtimeModDirectory.isPresent()) {
+        flatDir {
+            dirs runtimeModDirectory.get()
+        }
+    }
+}
+
+configurations {
+    nestedLibSource {
+        transitive = false
+    }
+    testCompileOnly.extendsFrom(compileOnly)
+    testRuntimeOnly.extendsFrom(compileOnly)
+}
+
+def extractedXaeroLib = layout.buildDirectory.file('extracted-libs/xaerolib.jar')
+def extractedJmApi = layout.buildDirectory.file('extracted-libs/journeymap-api.jar')
+
+tasks.register('extractNestedCompileLibs') {
+    inputs.files(configurations.nestedLibSource)
+    outputs.files(extractedXaeroLib, extractedJmApi)
+    doLast {
+        def targets = [
+                'META-INF/jarjar/xaerolib'      : extractedXaeroLib.get().asFile,
+                'META-INF/jarjar/journeymap-api': extractedJmApi.get().asFile,
+        ]
+        targets.values().each { it.parentFile.mkdirs() }
+        configurations.nestedLibSource.files.each { jarFile ->
+            new java.util.zip.ZipFile(jarFile).withCloseable { zip ->
+                zip.entries().each { entry ->
+                    targets.each { prefix, outFile ->
+                        if (entry.name.startsWith(prefix) && entry.name.endsWith('.jar')) {
+                            zip.getInputStream(entry).withCloseable { input ->
+                                outFile.bytes = input.bytes
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        targets.each { prefix, outFile ->
+            if (!outFile.exists()) {
+                throw new GradleException("Could not find nested JAR matching ${prefix} in nestedLibSource")
+            }
+        }
+    }
+}
+
+dependencies {
+    nestedLibSource "maven.modrinth:xaeros-world-map:${xaeroworldmap_modrinth_version}"
+    nestedLibSource "maven.modrinth:journeymap:${journeymap_modrinth_version}"
+    minecraft "net.minecraftforge:forge:${minecraft_version}-${forge_version}"
+
+    // Sole mandatory mod dependency
+    compileOnly fg.deobf("curse.maven:legendarytabs-${legendarytabs_curse_project}:${legendarytabs_curse_file}")
+
+    // Optional compile-only integrations covering every mod supported by Legendary Tabs
+    compileOnly fg.deobf("maven.modrinth:curios:${curios_modrinth_version}")
+    compileOnly fg.deobf("curse.maven:cosmetic-armor-reworked-${cosmeticarmor_curse_project}:${cosmeticarmor_curse_file}")
+    compileOnly fg.deobf("maven.modrinth:quark:${quark_modrinth_version}")
+    compileOnly fg.deobf("maven.modrinth:zeta:${zeta_modrinth_version}")
+    compileOnly fg.deobf("curse.maven:backpacked-${backpacked_curse_project}:${backpacked_curse_file}")
+    compileOnly fg.deobf("curse.maven:framework-${framework_curse_project}:${framework_curse_file}")
+    compileOnly fg.deobf("curse.maven:legendary-survival-overhaul-${lso_curse_project}:${lso_curse_file}")
+    compileOnly fg.deobf("maven.modrinth:diet:${diet_modrinth_version}")
+    compileOnly fg.deobf("maven.modrinth:epic-fight:${epicfight_modrinth_version}")
+    compileOnly fg.deobf("maven.modrinth:epic-fight-skill-tree:${epicskills_modrinth_version}")
+    compileOnly fg.deobf("maven.modrinth:architectury-api:${architectury_modrinth_version}")
+    compileOnly fg.deobf("curse.maven:ftb-library-forge-${ftblibrary_curse_project}:${ftblibrary_curse_file}")
+    compileOnly fg.deobf("curse.maven:ftb-quests-forge-${ftbquests_curse_project}:${ftbquests_curse_file}")
+    compileOnly fg.deobf("curse.maven:ftb-teams-forge-${ftbteams_curse_project}:${ftbteams_curse_file}")
+    compileOnly fg.deobf("maven.modrinth:jobsplus:${jobsplus_modrinth_version}")
+    compileOnly fg.deobf("maven.modrinth:ui-lib:${uilib_modrinth_version}")
+    compileOnly fg.deobf("maven.modrinth:journeymap:${journeymap_modrinth_version}")
+    compileOnly files(extractedJmApi) { builtBy 'extractNestedCompileLibs' }
+    compileOnly fg.deobf("maven.modrinth:map-atlases-forge:${mapatlases_modrinth_version}")
+    compileOnly fg.deobf("curse.maven:passive-skill-tree-${skilltree_curse_project}:${skilltree_curse_file}")
+    compileOnly fg.deobf("maven.modrinth:skills:${puffishskills_modrinth_version}")
+    compileOnly fg.deobf("maven.modrinth:reskillable-reimagined:${reskillable_modrinth_version}")
+    compileOnly fg.deobf("maven.modrinth:sophisticated-backpacks:${sophisticatedbackpacks_modrinth_version}")
+    compileOnly fg.deobf("maven.modrinth:sophisticated-core:${sophisticatedcore_modrinth_version}")
+    compileOnly fg.deobf("maven.modrinth:travelersbackpack:${travelersbackpack_modrinth_version}")
+    compileOnly fg.deobf("maven.modrinth:xaeros-world-map:${xaeroworldmap_modrinth_version}")
+    compileOnly files(extractedXaeroLib) { builtBy 'extractNestedCompileLibs' }
+    compileOnly fg.deobf("maven.modrinth:patchouli:${patchouli_modrinth_version}")
+
+    // Runtime dev profile selection (defaults to Legendary Tabs + Legendary GUI alone)
+    if (runtimeModDirectory.isPresent()) {
+        fileTree(runtimeModDirectory.get()) {
+            include '*.jar'
+            exclude "${mod_id}-*.jar"
+        }.files.each { jarFile ->
+            def base = jarFile.name.replaceAll(/\.jar$/, '')
+            runtimeOnly fg.deobf("local:${base}:${jarFile.length()}")
+        }
+    } else if (runtimeProfile != 'server_only') {
+        runtimeOnly fg.deobf("curse.maven:legendarytabs-${legendarytabs_curse_project}:${legendarytabs_curse_file}")
+    }
+
+    annotationProcessor 'org.spongepowered:mixin:0.8.5:processor'
+
+    testImplementation "org.junit.jupiter:junit-jupiter:${junit_version}"
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+
+tasks.named('processResources', ProcessResources).configure {
+    var replaceProperties = [
+            minecraft_version       : minecraft_version,
+            minecraft_version_range : minecraft_version_range,
+            forge_version           : forge_version,
+            forge_version_range     : forge_version_range,
+            loader_version_range    : loader_version_range,
+            mod_id                  : mod_id,
+            mod_name                : mod_name,
+            mod_license             : mod_license,
+            mod_version             : mod_version,
+            mod_authors             : mod_authors,
+            mod_description         : mod_description,
+            legendarytabs_min_version: legendarytabs_min_version,
+    ]
+    inputs.properties replaceProperties
+    filesMatching(['META-INF/mods.toml', 'pack.mcmeta']) {
+        expand replaceProperties
+    }
+}
+
+tasks.named('jar', Jar).configure {
+    manifest {
+        attributes([
+                'Specification-Title'     : mod_id,
+                'Specification-Vendor'    : mod_authors,
+                'Specification-Version'   : '1',
+                'Implementation-Title'    : project.name,
+                'Implementation-Version'  : project.version,
+                'Implementation-Vendor'   : mod_authors,
+                'MixinConfigs'            : "${mod_id}.mixins.json"
+        ])
+    }
+    from(rootProject.file('LICENSE')) { into 'META-INF' }
+    finalizedBy 'reobfJar'
+}
+
+tasks.withType(AbstractArchiveTask).configureEach {
+    preserveFileTimestamps = false
+    reproducibleFileOrder = true
+    dirPermissions { unix(0755) }
+    filePermissions { unix(0644) }
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+}
+
+tasks.named('test', Test).configure {
+    useJUnitPlatform()
+    testLogging {
+        events 'passed', 'skipped', 'failed'
+        exceptionFormat = 'full'
+    }
+}
